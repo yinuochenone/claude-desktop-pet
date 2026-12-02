@@ -264,9 +264,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     private let scanQueue = DispatchQueue(label: "claude-usage.scan")
     private let limitsQueue = DispatchQueue(label: "claude-usage.limits")
     private let prefs = UserDefaults.standard
-    // The pet's colour: "mood" follows how you use your Mac; the others pin one look.
-    private let themes = ["mood", "clay", "gold", "mint", "lavender"]
-    private let themeTitles = ["Follows Mood", "Clay", "Gold", "Mint", "Lavender"]
+    private let themes = ["bubblegum", "aqua", "cyber"]
     private var panel: OverlayPanel!
     private var web: OverlayWebView!
     private var statusItem: NSStatusItem!
@@ -277,6 +275,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     private var pet: Pet!
     private var hotKeys: [HotKey] = []
     private var themeItems: [NSMenuItem] = []
+    private var demoItem: NSMenuItem!
     private var opacityItems: [NSMenuItem] = []
     private var pageReady = false
     private var scanning = false
@@ -290,6 +289,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         makePanel()
         pet = Pet(home: { [unowned self] in self.petHome })
         pet.onTap = { [weak self] _ in self?.showStats() }
+        pet.onMenuPress = { [weak self] name in
+            self?.web.evaluateJavaScript("document.querySelector('[data-m=\(name)]').click()")
+        }
+        pet.onModeChange = { [weak self] m in
+            guard let self, self.pageReady else { return }
+            self.web.evaluateJavaScript("modeState('\(m)', \(self.jsQuote(self.pet.modeStatus)))")
+        }
         if let cached = prefs.string(forKey: "lastLimits") { deliverLimits(cached) }
         hotKeys = [
             HotKey(key: kVK_ANSI_P, modifiers: controlKey | optionKey) { [weak self] in self?.callPet() },
@@ -353,6 +359,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         focus.keyEquivalentModifierMask = [.control, .option]
         addItem(menu, "Focus with Pet · 45 min", #selector(focus45))
         addItem(menu, "End Focus Session", #selector(endFocus))
+        demoItem = addItem(menu, "Demo Timing (seconds, not minutes)", #selector(toggleDemo))
         menu.addItem(.separator())
         let call = addItem(menu, "Call Pet", #selector(callPet))
         call.keyEquivalent = "p"
@@ -365,11 +372,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         if !AXIsProcessTrusted() { addItem(menu, "Let Pet Hop on Exact Dock Icons…", #selector(askDockAccess)) }
         menu.addItem(.separator())
         let themeMenu = NSMenu()
-        for (i, title) in themeTitles.enumerated() {
-            themeItems.append(addItem(themeMenu, title, #selector(setTheme(_:)), tag: i))
-            if i == 0 { themeMenu.addItem(.separator()) }
-        }
-        addSubmenu(menu, "Color", themeMenu)
+        for (i, name) in themes.enumerated() { themeItems.append(addItem(themeMenu, name.capitalized, #selector(setTheme(_:)), tag: i)) }
+        addSubmenu(menu, "Theme", themeMenu)
         let opacityMenu = NSMenu()
         for pct in [100, 85, 70, 50] { opacityItems.append(addItem(opacityMenu, "\(pct)%", #selector(setOpacity(_:)), tag: pct)) }
         addSubmenu(menu, "Opacity", opacityMenu)
@@ -406,6 +410,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         if panel.isVisible { panel.alphaValue = opacity }
         pet.apply(theme: theme, level: panel.level, opacity: opacity, ghost: ghost, roams: roams, shown: petShown)
         if !petShown { hideStats() }
+        pet.demoTiming = prefs.bool(forKey: "demoTiming")
+        demoItem.state = pet.demoTiming ? .on : .off
         topItem.state = onTop ? .on : .off
         ghostItem.state = ghost ? .on : .off
         hideItem.title = petShown ? "Hide Pet" : "Show Pet"
@@ -439,6 +445,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     @objc private func toggleHidden() { prefs.set(!(prefs.object(forKey: "petShown") as? Bool ?? true), forKey: "petShown"); applyPrefs() }
     @objc private func toggleRoam() { prefs.set(!(prefs.object(forKey: "petRoams") as? Bool ?? true), forKey: "petRoams"); applyPrefs() }
     @objc private func toggleOnTop() { prefs.set(!(prefs.object(forKey: "onTop") as? Bool ?? true), forKey: "onTop"); applyPrefs() }
+    @objc private func toggleDemo() { prefs.set(!prefs.bool(forKey: "demoTiming"), forKey: "demoTiming"); applyPrefs() }
     @objc private func toggleGhost() { prefs.set(!prefs.bool(forKey: "ghost"), forKey: "ghost"); applyPrefs() }
     @objc private func setTheme(_ sender: NSMenuItem) { prefs.set(themes[sender.tag], forKey: "theme"); applyPrefs() }
     @objc private func setOpacity(_ sender: NSMenuItem) { prefs.set(sender.tag, forKey: "opacity"); applyPrefs() }
@@ -464,7 +471,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             panel.animator().alphaValue = opacity
         }
         statsTimer?.invalidate()
-        statsTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: false) { [weak self] _ in self?.hideStats() }
+        holdStats(false, after: 6)
+        if pageReady { web.evaluateJavaScript("modeState('\(pet.petMode?.rawValue ?? "")', \(jsQuote(pet.modeStatus)))") }
+    }
+
+    /// The menu stays while the pointer's on it, then fades a moment after it leaves.
+    private func holdStats(_ hold: Bool, after: TimeInterval = 2.5) {
+        statsTimer?.invalidate()
+        statsTimer = nil
+        guard !hold else { return }
+        statsTimer = Timer.scheduledTimer(withTimeInterval: after, repeats: false) { [weak self] _ in self?.hideStats() }
+    }
+
+    private func jsQuote(_ s: String) -> String {
+        String(decoding: (try? JSONEncoder().encode(s)) ?? Data("\"\"".utf8), as: UTF8.self)
     }
 
     private func hideStats() {
@@ -532,6 +552,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         guard let body = message.body as? [String: Any], let cmd = body["cmd"] as? String else { return }
         switch cmd {
         case "dismiss": hideStats()
+        case "hold": if panel.isVisible { holdStats(true) }
+        case "release": if panel.isVisible { holdStats(false) }
+        case "mode":
+            let name = body["name"] as? String ?? ""
+            if name.isEmpty || pet.petMode?.rawValue == name { pet.stopMode() } else { pet.startMode(name) }
+            holdStats(false, after: 1.1)  // long enough to see the button light up
         case "size":
             if let w = body["w"] as? Double, let h = body["h"] as? Double { fit(width: CGFloat(w), height: CGFloat(h)) }
         default: break

@@ -42,6 +42,7 @@ final class Pet: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
     enum Step {
         case walk(to: NSPoint, speed: CGFloat, gait: Gait)  // straight line, for sneaking in and out of hiding
         case fly(to: NSPoint)
+        case dart(to: NSPoint)       // quick hop, for the catch-me game
         case flyOnto(window: Int, at: CGFloat)  // above a spot on a window's top edge (0...1 across), following it
         case flyHome
         case fall
@@ -187,7 +188,7 @@ final class Pet: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
     #endif
 
     private(set) var energy = 0.7
-    private var theme = "mood"
+    private var theme = "bubblegum"
 
     // Its mood, from how you've been using your Mac: which app is in front, and how often you switch.
     private var mood = "bright"
@@ -371,7 +372,7 @@ final class Pet: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
 
     private func bedClicked() {
         if inBed { return wakeUp(grumbling: true) }
-        guard focus == nil else { return }  // busy at its desk
+        guard !inMode else { return }  // busy at its desk
         if !awake, atHome, !isCarried {
             // Sitting up in bed to say something: a click gets it up properly, happily this time.
             wakeUp()
@@ -432,16 +433,146 @@ final class Pet: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         bedJS("B.occupied(true)")
     }
 
+    // MARK: Modes from the tap menu: focus (60 + stretch break), play (catch me), co-work (body double)
+
+    enum PetMode: String { case focus, play, cowork }
+    private(set) var petMode: PetMode?
+    private var breakUntil: Date?
+    private var game: (end: Date, score: Int)?
+    private var coworkRounds = 0
+    private var coworkNudged = false
+    /// Seconds instead of minutes, so the modes can be shown off in a demo.
+    var demoTiming = false
+    var onModeChange: ((String) -> Void)?
+    /// For scripted demos: presses a button on the tap menu.
+    var onMenuPress: ((String) -> Void)?
+    /// One line for the tap menu: what it's doing and how long is left.
+    var modeStatus: String {
+        let left = { (d: Date) -> String in
+            let s = max(0, d.timeIntervalSinceNow)
+            return s < 90 ? "\(Int(s))s left" : "\(Int(ceil(s / 60))) min left"
+        }
+        if let b = breakUntil { return "stretch break · " + left(b) }
+        if let g = game { return "catch it! score \(g.score)" }
+        if let f = focus {
+            return petMode == .cowork ? "co-working · " + left(f.end) : "focus · " + left(f.end) + ", then stretch"
+        }
+        return ""
+    }
+    private var inMode: Bool { focus != nil || game != nil || breakUntil != nil }
+
+    func startMode(_ name: String) {
+        guard shown, let m = PetMode(rawValue: name) else { return }
+        if petMode != nil { stopMode(quiet: true) }
+        petMode = m
+        switch m {
+        case .focus: startFocus(minutes: 60)
+        case .cowork:
+            coworkRounds = 0
+            coworkNudged = false
+            startFocus(minutes: 25, greet: "coworkStart")
+        case .play: startGame()
+        }
+        onModeChange?(name)
+    }
+
+    func stopMode(quiet: Bool = false) {
+        let was = petMode
+        petMode = nil
+        breakUntil = nil
+        game = nil
+        if focus != nil {
+            if quiet { focus = nil; js("P.focus(null)") } else { endFocus() }
+        } else if !quiet, was != nil {
+            plan = [.react("focusStop:0", 2.2)]
+            stepStart = nil
+        }
+        onModeChange?("")
+    }
+
+    /// The hour's up: off the desk, and it stretches with you until the break is over.
+    private func startBreak() {
+        focus = nil
+        js("P.focus(null)")
+        let length: TimeInterval = demoTiming ? 12 : 300
+        breakUntil = Date().addingTimeInterval(length)
+        awakeUntil = Date().addingTimeInterval(length + Self.awakeFor)
+        _ = countFocusToday()
+        plan = [.react("breakStart", 3.2)] + Array(repeating: Step.react("stretch", 4.2), count: Int(length / 4.2) + 2)
+        stepStart = nil
+    }
+
+    private func startGame() {
+        if inBed { wakeUp() }
+        let length: TimeInterval = demoTiming ? 14 : 22
+        game = (Date().addingTimeInterval(length), 0)
+        awakeUntil = Date().addingTimeInterval(length + Self.awakeFor)
+        leaveHome()
+        endHiding()
+        strollUntil = nil
+        plan = [.layer(.top), .react("gameStart", 1.9), .dart(to: gameSpot())]
+        stepStart = nil
+    }
+
+    /// Somewhere a short hop away, kept well on screen.
+    private func gameSpot() -> NSPoint {
+        var a = homeArea.insetBy(dx: 110, dy: 110)
+        if demoTiming {  // stay in the bottom-right corner, where a demo recording looks
+            a = NSRect(x: homeArea.maxX - 420, y: homeArea.minY + 50, width: 330, height: 280)
+        }
+        let x = min(max(pos.x + .random(in: -320...320), a.minX), a.maxX)
+        let y = min(max(pos.y + .random(in: -220...220), a.minY), a.maxY)
+        return NSPoint(x: x, y: y)
+    }
+
+    /// Runs every tick: break and game clocks, and co-work check-ins.
+    private func runModes(_ now: Date) {
+        if let b = breakUntil, now >= b {
+            breakUntil = nil
+            if petMode == .focus { startFocus(minutes: 60, greet: "breakOver:60") }
+            return
+        }
+        if let g = game {
+            if now >= g.end {
+                game = nil
+                petMode = nil
+                onModeChange?("")
+                plan = [.react("gameOver:\(g.score)", 3), .fall]
+                stepStart = nil
+            } else if plan.isEmpty {
+                plan = [.react("dare", 0.7), .dart(to: gameSpot())]
+                stepStart = nil
+            }
+            return
+        }
+        if petMode == .cowork, focus != nil, case .focus? = plan.first {
+            let idle = idleSeconds
+            if idle > (demoTiming ? 6 : 120), !coworkNudged { coworkNudged = true; interject("checkin", 3) }
+            else if idle < 1.5, coworkNudged { coworkNudged = false; interject("welcomeBack", 1.6) }
+        }
+    }
+
+    /// A tap mid-game is a catch; it says the score and darts off again.
+    private func caught() -> Bool {
+        guard var g = game, Date() < g.end else { return false }
+        g.score += 1
+        game = g
+        plan = [.react("caught:\(g.score)", 0.55), .dart(to: gameSpot())]
+        stepStart = nil
+        return true
+    }
+
     // MARK: Focus sessions
 
     var isFocusing: Bool { focus != nil }
 
     /// Sits down at its desk (bottom-right, above the Dock) and works alongside you. Its flower opens
     /// and the dots on its desk fill as the time goes by.
-    func startFocus(minutes: Int) {
+    func startFocus(minutes: Int, greet: String? = nil) {
         guard shown else { return }
         let now = Date()
-        focus = (now, now.addingTimeInterval(TimeInterval(minutes * 60)))
+        let length = demoTiming ? 12 : TimeInterval(minutes * 60)
+        focus = (now, now.addingTimeInterval(length))
         if inBed { wakeUp() }
         awakeUntil = now.addingTimeInterval(TimeInterval(minutes * 60) + Self.awakeFor)  // plus a play break after
         leaveHome()
@@ -449,13 +580,17 @@ final class Pet: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         strollUntil = nil
         // Far enough from the edge that its speech bubbles stay on screen.
         let desk = NSPoint(x: homeArea.maxX - 100, y: homeArea.minY + Self.half)
-        plan = [.layer(.top), .react("focusStart:\(minutes)", 1.9), .fly(to: NSPoint(x: desk.x, y: desk.y + 40)), .fall, .focus]
+        plan = [.layer(.top), .react(greet ?? "focusStart:\(minutes)", 1.9), .fly(to: NSPoint(x: desk.x, y: desk.y + 40)), .fall, .focus]
         stepStart = nil
         sendFocus()
     }
 
     /// Stopping early is fine: it says well done for what you did, then heads to bed soon.
     func endFocus() {
+        if petMode != nil, focus == nil { return stopMode() }
+        petMode = nil
+        breakUntil = nil
+        onModeChange?("")
         guard let f = focus else { return }
         let minutes = Int(Date().timeIntervalSince(f.start) / 60)
         focus = nil
@@ -472,6 +607,11 @@ final class Pet: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
 
     /// Time's up: a big bloom, how many you've done today, then it plays while you take a break.
     private func finishFocus() {
+        if petMode == .focus { return startBreak() }
+        if petMode == .cowork {
+            coworkRounds += 1
+            return startFocus(minutes: 25, greet: "coworkBlock:\(coworkRounds)")
+        }
         focus = nil
         js("P.focus(null)")
         awakeSince = Date().addingTimeInterval(-200)  // curious straight away
@@ -636,7 +776,7 @@ final class Pet: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
     /// Nobody's touched anything for a couple of minutes: it looks round for you, then dozes off
     /// where it is. Never at its desk, where you might just be reading or writing on paper.
     private func maybeNap() {
-        guard !inBed, awake, focus == nil, hiding == nil, standing != nil, !fileDrag else { return }
+        guard !inBed, awake, !inMode, hiding == nil, standing != nil, !fileDrag else { return }
         switch plan.first {
         case .none, .stroll?, .wait?: break
         default: return
@@ -649,7 +789,7 @@ final class Pet: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
 
     /// Late at night, now and then, it yawns and suggests bed. Gently, and at most every 45 minutes.
     private func maybeNudge(_ now: Date) {
-        guard isLate, focus == nil, !fileDrag, now.timeIntervalSince(lastNudge) > 45 * 60 else { return }
+        guard isLate, !inMode, !fileDrag, now.timeIntervalSince(lastNudge) > 45 * 60 else { return }
         if inBed {
             lastNudge = now
             return sitUp("nightNudge:\(hour)", 3.4)
@@ -755,6 +895,7 @@ final class Pet: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         moved = false
         scanWorld(now)
         trackMouse(now)
+        runModes(now)
         if fileDrag || gape > 0 || catcher.isVisible { feeding() }
         if let step = plan.first { run(step, now, dt) } else { idle(now) }
         if !occluders.isEmpty || root.layer?.mask != nil { updateMask() }
@@ -777,6 +918,8 @@ final class Pet: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
             done = move(to, gait == .sneak ? speed : speed * pace, dt)
         case let .fly(to):
             done = glide(to, 280 * pace, dt, elapsed)
+        case let .dart(to):
+            done = glide(to, 520, dt, elapsed)
         case let .flyOnto(id, at):
             guard let w = world.first(where: { $0.id == id && $0.isNormal }) else { done = true; break }  // gone: just drop
             let x = w.rect.minX + Self.half + (w.rect.width - 2 * Self.half) * at
@@ -857,7 +1000,7 @@ final class Pet: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         #endif
         switch step {
         case let .walk(_, _, gait): setMode(gait.rawValue)
-        case .fly, .flyOnto, .chase: leaveSurface(); setMode("fly")
+        case .fly, .flyOnto, .chase, .dart: leaveSurface(); setMode("fly")
         case .flyHome: if !awake { leaveSurface(); setMode("fly") }
         case .fall: leaveSurface(); vy = 0; setMode("fall")
         case .jump: leaveSurface(); jumpFrom = pos; setMode("jump")
@@ -1266,12 +1409,13 @@ final class Pet: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
     }
 
     private func tapped() {
+        if caught() { return }
         if hiding != nil { return found() }
         // Sitting up in bed (saying hi, or that it's late): a tap gets it up, same as clicking the bed.
         // Otherwise the tap was lost behind its line and it lay straight back down.
         if atHome, !inBed { return bedClicked() }
         // At its desk, a tap gets a quiet "how long's left" rather than a fuss.
-        interject(focus != nil ? "focusLeft:\(minutesLeft)" : "pat", focus != nil ? 2.4 : 1.6)
+        interject("pat", 1.6)  // the menu that opens says how long's left
         onTap?(body(at: pos))
     }
 
@@ -1334,7 +1478,7 @@ final class Pet: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
     private func clickedNearby() {
         let m = NSEvent.mouseLocation, now = Date()
         let d = hypot(m.x - pos.x, m.y - pos.y)
-        guard panel.isVisible, focus == nil, d > 30, d < 110, hiding == nil, !atHome, now.timeIntervalSince(lastStartle) > 3 else { return }
+        guard panel.isVisible, !inMode, d > 30, d < 110, hiding == nil, !atHome, now.timeIntervalSince(lastStartle) > 3 else { return }
         lastStartle = now
         interject("startle", 0.9)
     }
@@ -1367,7 +1511,7 @@ final class Pet: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
 
         // A cursor hovering just over its head is something to jump for, twice, until it moves. Not at
         // home, where the menu bar is right above it.
-        let overhead = !atHome && focus == nil && abs(m.x - pos.x) < 26 && m.y > pos.y + 22 && m.y < pos.y + 100
+        let overhead = !atHome && !inMode && abs(m.x - pos.x) < 26 && m.y > pos.y + 22 && m.y < pos.y + 100
         if overhead, energy >= 0.35, !isReacting, interactive, catchesForThisSpot < 2 {
             hoverAboveSince = hoverAboveSince ?? now
             if now.timeIntervalSince(hoverAboveSince ?? now) > 0.6, now.timeIntervalSince(lastCatch) > 4 {
@@ -1563,7 +1707,7 @@ final class Pet: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         defer { finderIDs = ids }
         guard let known = finderIDs, let id = ids.subtracting(known).first else { return }
         readFolderNames()
-        guard awake, focus == nil, roams, !quiet, hiding == nil, !isCarried, now.timeIntervalSince(lastNotice) > 15 else { return }
+        guard awake, !inMode, roams, !quiet, hiding == nil, !isCarried, now.timeIntervalSince(lastNotice) > 15 else { return }
         lastNotice = now
         noticeFolder(id)
     }
@@ -1632,11 +1776,11 @@ final class Pet: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         }
         let wasQuiet = quiet
         quiet = kind == .call
-        if quiet, !wasQuiet, !inBed, focus == nil {
+        if quiet, !wasQuiet, !inBed, !inMode {
             comeHome()
             plan.insert(.react("shh", 1.6), at: 0)
         }
-        if kind == .music, !inBed, focus == nil, Date().timeIntervalSince(lastDance) > 90, hiding == nil, !isCarried {
+        if kind == .music, !inBed, !inMode, Date().timeIntervalSince(lastDance) > 90, hiding == nil, !isCarried {
             lastDance = Date()
             interject("dance", 2.6)
         }
@@ -2078,6 +2222,10 @@ extension Pet {
                 self.placeBed()
                 if self.inBed { self.place(self.homeCenter) }
             case "focusend": self.endFocus()
+            case "mode": self.startMode(arg)
+            case "stopmode": self.stopMode()
+            case "menu": self.onMenuPress?(arg)
+            case "demotiming": self.demoTiming = arg == "1"
             case "focuskey": self.focusKey()
             case "awake":  // "awake:20" leaves it that many seconds before bedtime
                 self.awakeUntil = Date().addingTimeInterval(Double(arg) ?? 0)
@@ -2153,7 +2301,7 @@ extension Pet {
             "inBed": inBed, "awakeFor": max(0, awakeUntil.timeIntervalSinceNow), "curiosity": curiosity, "bedReady": bedReady,
             "bedURL": bedWeb.url?.absoluteString ?? "none", "bedLoading": bedWeb.isLoading,
             "focusLeft": focus.map { $0.end.timeIntervalSinceNow } ?? NSNull(),
-            "focusToday": UserDefaults.standard.integer(forKey: "focusCount"),
+            "focusToday": UserDefaults.standard.integer(forKey: "focusCount"), "petMode": petMode?.rawValue ?? "", "game": game.map { $0.score } ?? -1, "breakLeft": breakUntil.map { $0.timeIntervalSinceNow } ?? NSNull(),
             "mouse": [mouse.x, mouse.y], "over": body(at: pos).insetBy(dx: -3, dy: -3).contains(mouse), "covered": covered(mouse),
             "idle": idleSeconds, "lastActiveAgo": Date().timeIntervalSince(lastActive), "hour": hour, "sky": sky,
             "fps": pageFps, "mood": mood, "moodCandidate": moodCandidate, "appSamples": appSamples.count, "switches": switches.count,

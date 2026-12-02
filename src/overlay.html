@@ -1,59 +1,102 @@
 <!doctype html>
-<html>
+<html data-theme="bubblegum">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Claude Usage</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Silkscreen&display=swap" rel="stylesheet">
 <style>
-:root{--bg:rgba(252,251,253,.97);--fg:#1d1b22;--sub:#76717f;--track:rgba(20,16,30,.09);--fill:#1d1b22;--low:#d9574f;
-  --edge:rgba(20,16,30,.08);--shadow:0 4px 14px rgba(20,16,30,.16),0 1px 3px rgba(20,16,30,.1)}
-@media (prefers-color-scheme:dark){
-  :root{--bg:rgba(36,34,42,.95);--fg:#f3f1f6;--sub:#a6a1b0;--track:rgba(255,255,255,.12);--fill:#f3f1f6;--low:#ff7b72;
-    --edge:rgba(255,255,255,.1);--shadow:0 4px 16px rgba(0,0,0,.45),0 1px 3px rgba(0,0,0,.3)}
-}
+:root{--ink:#2a2238;--paper:#fff;--soft:#efeaf4}
+[data-theme=bubblegum]{--acc:#ff5fb4}
+[data-theme=aqua]{--acc:#22aaff}
+[data-theme=cyber]{--acc:#8a5cff}
 *{box-sizing:border-box;margin:0;padding:0}
 html,body{background:transparent;overflow:hidden;-webkit-user-select:none;user-select:none;cursor:default}
-body{padding:10px;font-family:-apple-system,system-ui;color:var(--fg);-webkit-font-smoothing:antialiased}
-
-.card{display:inline-block;width:184px;padding:12px 14px 11px;border-radius:12px;background:var(--bg);
-  box-shadow:var(--shadow),0 0 0 .5px var(--edge)}
-.top{display:flex;align-items:baseline;gap:6px}
-.big{font-size:26px;font-weight:300;letter-spacing:-.6px;font-variant-numeric:tabular-nums;line-height:1}
-.label{font-size:11px;color:var(--sub)}
-.reset{margin-left:auto;font-size:11px;color:var(--sub);font-variant-numeric:tabular-nums;white-space:nowrap}
-.track{height:2px;margin:10px 0 9px;border-radius:2px;background:var(--track);overflow:hidden}
-.fill{height:100%;width:0;border-radius:2px;background:var(--fill);transition:width .8s cubic-bezier(.2,.8,.2,1),background .3s}
-.fill.low{background:var(--low)}
-.row{display:flex;justify-content:space-between;font-size:11px;color:var(--sub)}
-.row b{font-weight:500;color:var(--fg);font-variant-numeric:tabular-nums}
+body{padding:8px;font:400 8px "Silkscreen",monospace;color:var(--ink)}
+/* the same pixel box as its speech bubble: 2px ink line, notched corners */
+.px{background:var(--paper);box-shadow:inset 0 0 0 2px var(--ink);
+  clip-path:polygon(2px 0,calc(100% - 2px) 0,calc(100% - 2px) 2px,100% 2px,100% calc(100% - 2px),calc(100% - 2px) calc(100% - 2px),calc(100% - 2px) 100%,2px 100%,2px calc(100% - 2px),0 calc(100% - 2px),0 2px,2px 2px)}
+.card{display:inline-block;width:204px;padding:9px 9px 9px;filter:drop-shadow(0 2px 0 rgba(42,34,56,.25))}
+.top{display:flex;align-items:center;gap:9px}
+#pie{width:40px;height:40px;image-rendering:pixelated;flex:none}
+.big{font-size:17px;line-height:1;letter-spacing:-.5px}
+.big small{font-size:8px;letter-spacing:0;margin-left:3px}
+.sub{margin-top:4px;opacity:.65;line-height:1.35}
+.modes{display:flex;gap:5px;margin-top:9px}
+.mode{flex:1;padding:6px 0 5px;text-align:center;cursor:pointer;line-height:1.25}
+.mode b{display:block;font-weight:400;font-size:8px}
+.mode i{display:block;font-style:normal;font-size:6px;opacity:.6;margin-top:2px}
+.mode:hover{--paper:var(--soft)}
+.mode.on{--paper:var(--ink);color:#fff}
+.mode.on i{opacity:.85}
+.status{margin-top:7px;text-align:center;font-size:6px;opacity:.6;min-height:7px}
 </style>
 </head>
 <body>
-<div class="card" id="pill">
-  <div class="top"><span class="big" id="left">—</span><span class="label">left</span><span class="reset" id="time"></span></div>
-  <div class="track"><div class="fill" id="fill"></div></div>
-  <div class="row"><span>This week</span><b id="week">—</b></div>
+<div class="card px" id="pill">
+  <div class="top">
+    <canvas id="pie" width="20" height="20"></canvas>
+    <div>
+      <div class="big"><span id="left">—</span><small>left</small></div>
+      <div class="sub"><span id="time"></span><br><span id="week"></span></div>
+    </div>
+  </div>
+  <div class="modes">
+    <div class="mode px" data-m="focus"><b>focus</b><i>60 + stretch</i></div>
+    <div class="mode px" data-m="play"><b>play</b><i>catch me</i></div>
+    <div class="mode px" data-m="cowork"><b>co-work</b><i>body double</i></div>
+  </div>
+  <div class="status" id="status">pick a mode</div>
 </div>
 
 <script>
 const $ = (id) => document.getElementById(id);
 const post = (msg) => { try { window.webkit.messageHandlers.app.postMessage(msg); } catch (_) {} };
-const PAD = 10;
-let local = null, plan = null;
+const PAD = 8;
+let local = null, plan = null, leftPct = null;
 
 function dur(ms) {
   if (ms <= 0) return "now";
   const m = Math.floor(ms / 60000), h = Math.floor(m / 60), d = Math.floor(h / 24);
   return d ? `${d}d ${h % 24}h` : h ? `${h}h ${String(m % 60).padStart(2, "0")}m` : `${m}m`;
 }
-
-// Resets come back as e.g. 01:59:59.9, so round to the nearest minute before showing them.
 const minute = (ms) => new Date(Math.round(ms / 60e3) * 60e3);
 const clock = (ms) => minute(ms).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }).replace(/\s/g, "").toLowerCase();
 const day = (ms) => minute(ms).toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" });
 
-window.setTheme = () => {};  // the card keeps to the system's light or dark look
-document.addEventListener("mousedown", (e) => { if (e.button === 0) post({ cmd: "dismiss" }); });
+// A pixel pie: what's left of the session in the theme colour, drawn at 20×20 and scaled up crisp.
+function drawPie() {
+  const c = $("pie"), g = c.getContext("2d"), css = getComputedStyle(document.documentElement);
+  const acc = css.getPropertyValue("--acc").trim(), ink = css.getPropertyValue("--ink").trim(), soft = css.getPropertyValue("--soft").trim();
+  g.clearRect(0, 0, 20, 20);
+  const f = leftPct == null ? 0 : leftPct / 100;
+  for (let y = 0; y < 20; y++) for (let x = 0; x < 20; x++) {
+    const dx = x + 0.5 - 10, dy = y + 0.5 - 10, r = Math.hypot(dx, dy);
+    if (r > 9.6) continue;
+    if (r > 8.2) { g.fillStyle = ink; g.fillRect(x, y, 1, 1); continue; }
+    const a = (Math.atan2(dx, -dy) / (2 * Math.PI) + 1) % 1;  // 0 at 12 o'clock, clockwise
+    g.fillStyle = a < f ? acc : soft;
+    g.fillRect(x, y, 1, 1);
+  }
+}
+
+const LABEL = { focus: "focus on · 60 min, then stretch", play: "catch it! tap the pet", cowork: "co-working · I'm right here" };
+window.modeState = (m, status) => {
+  document.querySelectorAll(".mode").forEach((el) => {
+    const on = el.dataset.m === m;
+    el.classList.toggle("on", on);
+    el.querySelector("i").textContent = on ? "tap to stop" : { focus: "60 + stretch", play: "catch me", cowork: "body double" }[el.dataset.m];
+  });
+  $("status").textContent = status || LABEL[m] || "pick a mode";
+};
+
+window.setTheme = (t) => { document.documentElement.dataset.theme = t; drawPie(); };
+document.querySelectorAll(".mode").forEach((el) => el.addEventListener("click", (e) => { e.stopPropagation(); post({ cmd: "mode", name: el.dataset.m }); }));
+document.addEventListener("mousedown", (e) => { if (e.button === 0 && !e.target.closest(".mode")) post({ cmd: "dismiss" }); });
+$("pill").addEventListener("mouseenter", () => post({ cmd: "hold" }));
+$("pill").addEventListener("mouseleave", () => post({ cmd: "release" }));
 new ResizeObserver(() => {
   const r = $("pill").getBoundingClientRect();
   post({ cmd: "size", w: Math.ceil(r.width) + 2 * PAD, h: Math.ceil(r.height) + 2 * PAD });
@@ -61,25 +104,23 @@ new ResizeObserver(() => {
 
 function render() {
   const s = plan && plan.session, w = plan && plan.weekly;
-  // Round "used" first, like Claude's usage page, so the two always add up to 100.
   const left = s ? Math.max(0, Math.min(100, 100 - Math.round(s.used))) : null;
-  // Fall back to our own estimate of the reset if the plan limits couldn't be read.
   const reset = s ? s.resetsAt : local && local.blockEnd;
-
+  leftPct = left;
   $("left").textContent = left == null ? "—" : Math.round(left) + "%";
-  $("fill").style.width = (left == null ? 0 : Math.max(left, 2)) + "%";
-  $("fill").classList.toggle("low", left != null && left < 20);
   $("time").textContent = reset ? "resets " + clock(reset) : "";
-  $("week").textContent = w ? Math.round(w.used) + "% used" : "—";
+  $("week").textContent = w ? "week " + Math.round(w.used) + "% used" : "";
   $("pill").title = plan && plan.error ? `couldn't read plan limits: ${plan.error}` : [
     s ? `session: ${Math.round(s.used)}% used` + (s.resetsAt ? ` · resets in ${dur(s.resetsAt - Date.now())}` : "") : "",
     w ? `week (all models): ${Math.round(w.used)}% used` + (w.resetsAt ? ` · resets ${day(w.resetsAt)}` : "") : "",
   ].filter(Boolean).join("\n");
+  drawPie();
 }
 
 window.update = (d) => { local = d; render(); };
-// A failed refresh keeps the last good numbers on screen; the tooltip says what went wrong.
 window.limits = (d) => { plan = d.error && plan && plan.session ? { ...plan, error: d.error } : d; render(); };
+render();
+document.fonts && document.fonts.ready.then(render);
 </script>
 </body>
 </html>
