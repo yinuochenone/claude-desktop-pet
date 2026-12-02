@@ -2,6 +2,8 @@
 
 A small pixel pet that lives on your Mac desktop. It runs on your Claude usage and keeps you company while you work, with modes for focus, play and co-working.
 
+> **Presentation:** [Claude Usage in 6 slides →](https://claude.ai/artifact/B3Pp7Z27KBNjXBD1XsCa2v)
+
 ![The pet waking up, coming when called, playing hide and seek, eating a file and focusing beside you](docs/preview.gif)
 
 
