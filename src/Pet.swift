@@ -156,6 +156,11 @@ final class Pet: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
     private var stillMouse = (NSPoint.zero, Date())
     private var pressStart: NSPoint?
     private var pressMonitor: Any?
+    private var pressOnBed = false
+    private var holdTimer: DispatchWorkItem?
+    private var held = false  // held still long enough: the menu opened, so letting go isn't a tap
+    private static let holdFor: TimeInterval = 0.45
+    private var lastRescue = Date.distantPast
     private var clickMonitor: Any?
     private var carrying = false
     private var shakeSamples: [(Date, NSPoint)] = []
@@ -203,8 +208,8 @@ final class Pet: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
     private var roams = true
     private var interactive = true
 
-    /// Called with its body's frame when it's tapped, so the stats can pop up next to it.
-    var onTap: ((NSRect) -> Void)?
+    /// Called when it (or its bed) is pressed and held, so the menu can pop up next to it.
+    var onLongPress: (() -> Void)?
     /// A window that travels beside it while it's showing (the stats pill).
     weak var companion: NSWindow?
 
@@ -842,7 +847,7 @@ final class Pet: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
         guard let body = message.body as? [String: Any], let cmd = body["cmd"] as? String else { return }
-        if message.name == "bed" { return bedClicked() }
+        if message.name == "bed" { return pressed(onBed: true) }
         switch cmd {
         case "down": pressed()
         case "done": reactDone = true
@@ -883,6 +888,8 @@ final class Pet: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         let now = Date()
         let dt = CGFloat(min(now.timeIntervalSince(lastTick), 0.1))
         lastTick = now
+        // The button came up somewhere we didn't hear about: finish the press anyway.
+        if pressMonitor != nil, NSEvent.pressedMouseButtons & 1 == 0 { released() }
         checkPresence(now)
         updateMood(now)
         guard shown else { return }
@@ -1385,27 +1392,59 @@ final class Pet: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         stepStart = nil
     }
 
-    /// The page saw a mouse-down on it: a tap if it's let go in place, a pick-up if it's dragged.
-    private func pressed() {
-        guard pressMonitor == nil else { return }
+    /// The page saw a mouse-down on it (or on its bed): a tap if it's let go quickly, the menu if
+    /// it's held still, a pick-up if it's dragged.
+    private func pressed(onBed: Bool = false) {
+        endPress()  // an earlier press whose button-up never reached us
+        // The page's message lands a moment after the click, so a quick tap can already be over.
+        guard NSEvent.pressedMouseButtons & 1 != 0 else { return onBed ? bedClicked() : tapped() }
         pressStart = NSEvent.mouseLocation
+        pressOnBed = onBed
         carrying = false
+        held = false
         pressMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDragged, .leftMouseUp]) { [weak self] event in
             self?.press(event)
             return event
         }
+        let timer = DispatchWorkItem { [weak self] in self?.heldStill() }
+        holdTimer = timer
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.holdFor, execute: timer)
     }
 
     private func press(_ event: NSEvent) {
         let m = NSEvent.mouseLocation
-        if event.type == .leftMouseDragged, !carrying, let s = pressStart, hypot(m.x - s.x, m.y - s.y) > 5 {
+        if event.type == .leftMouseDragged, !carrying, !pressOnBed, let s = pressStart, hypot(m.x - s.x, m.y - s.y) > 5 {
+            holdTimer?.cancel()
             carrying = true
             pickUp()
         } else if event.type == .leftMouseUp {
-            if let mon = pressMonitor { NSEvent.removeMonitor(mon) }
-            pressMonitor = nil
-            if carrying { carrying = false; drop() } else { tapped() }
+            released()
         }
+    }
+
+    private func released() {
+        let wasCarrying = carrying, wasHeld = held, onBed = pressOnBed
+        endPress()
+        carrying = false
+        held = false
+        if wasCarrying { drop() } else if !wasHeld { onBed ? bedClicked() : tapped() }
+    }
+
+    private func endPress() {
+        if let mon = pressMonitor { NSEvent.removeMonitor(mon) }
+        pressMonitor = nil
+        holdTimer?.cancel()
+        holdTimer = nil
+        pressStart = nil
+    }
+
+    /// Pressed and held without moving: the menu pops up.
+    private func heldStill() {
+        holdTimer = nil
+        guard pressMonitor != nil, !carrying, NSEvent.pressedMouseButtons & 1 != 0 else { return }
+        held = true
+        if !pressOnBed { interject("pat", 1.6) }
+        onLongPress?()
     }
 
     private func tapped() {
@@ -1413,10 +1452,8 @@ final class Pet: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         if hiding != nil { return found() }
         // Sitting up in bed (saying hi, or that it's late): a tap gets it up, same as clicking the bed.
         // Otherwise the tap was lost behind its line and it lay straight back down.
-        if atHome, !inBed { return bedClicked() }
-        // At its desk, a tap gets a quiet "how long's left" rather than a fuss.
-        interject("pat", 1.6)  // the menu that opens says how long's left
-        onTap?(body(at: pos))
+        if atHome, !inBed, !awake { return bedClicked() }
+        interject("pat", 1.6)
     }
 
     private func pickUp() {
@@ -1571,6 +1608,13 @@ final class Pet: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         guard now.timeIntervalSince(lastWorld) >= every else { return }
         lastWorld = now
         world = windows()
+        // Out of bed, its window must be on screen. After days running, macOS has been seen to drop it
+        // (the bed stayed, the pet vanished and couldn't be pressed): put it back.
+        if !world.isEmpty, !world.contains(where: { $0.id == panel.windowNumber }), now.timeIntervalSince(lastRescue) > 2 {
+            lastRescue = now
+            panel.orderOut(nil)
+            panel.orderFrontRegardless()
+        }
         ride(now)
         refreshOccluders()
         watchFolders(now)
@@ -2180,6 +2224,7 @@ extension Pet {
                 let xy = arg.split(separator: ",").compactMap { Double($0) }
                 self.fakeMouse = xy.count == 2 ? NSPoint(x: xy[0], y: xy[1]) : nil
             case "tap": self.tapped()
+            case "lose": self.panel.orderOut(nil)  // what macOS did to it once; the rescue should undo it
             case "pickup": self.carrying = true; self.pickUp()
             case "drop": self.carrying = false; self.drop()
             case "click":  // a click right next to it

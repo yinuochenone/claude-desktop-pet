@@ -288,7 +288,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         NSApp.setActivationPolicy(.accessory)
         makePanel()
         pet = Pet(home: { [unowned self] in self.petHome })
-        pet.onTap = { [weak self] _ in self?.showStats() }
+        pet.onLongPress = { [weak self] in self?.showStats() }
         pet.onMenuPress = { [weak self] name in
             self?.web.evaluateJavaScript("document.querySelector('[data-m=\(name)]').click()")
         }

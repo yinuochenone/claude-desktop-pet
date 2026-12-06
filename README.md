@@ -51,7 +51,7 @@ cd claude-desktop-pet
 | **Comes when called** | Press **⌃⌥P**. |
 | **Explores** | It walks along windows, peeks into folders you open, and hops along your Dock. |
 | **Plays hide and seek** | It hides behind windows. Hover over its hiding spot to find it. |
-| **Tap it** | Click it for hearts and a small menu: your Claude usage as a pie (session and week), plus three modes. |
+| **Hold it** | Press and hold it (or its bed) for half a second to open the menu: your Claude usage as a pie (session and week), plus three modes. A quick click gets hearts. |
 | **Shake it** | Pick it up and shake. Gently. |
 | **Eats your trash** | Drag a file onto it. It opens wide and eats it. The file goes to the Trash, never deleted. |
 | **Runs on your usage** | The less Claude usage you have left, the sleepier it gets. |
