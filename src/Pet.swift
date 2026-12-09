@@ -208,10 +208,32 @@ final class Pet: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
     private var roams = true
     private var interactive = true
 
-    /// Called when it (or its bed) is pressed and held, so the menu can pop up next to it.
+    /// Called when it (or its bed) is pressed and held, so the pie menu can pop up round it.
     var onLongPress: (() -> Void)?
-    /// A window that travels beside it while it's showing (the stats pill).
+    /// The press that opened the menu came up, here (screen coordinates).
+    var onPieRelease: ((NSPoint) -> Void)?
+    /// A window that travels with it while it's showing (the pie menu).
     weak var companion: NSWindow?
+    /// The pie menu is up: it holds still inside it, watching the cursor, until it closes.
+    var menuOpen = false {
+        didSet {
+            guard menuOpen != oldValue else { return }
+            if menuOpen {
+                let centre = inBed ? NSPoint(x: bed.frame.midX, y: bed.frame.midY) : pos
+                menuFlipped = centre.y + Self.menuAbove > screen(for: body(at: centre)).visibleFrame.maxY
+                switch plan.first { case .walk?, .stroll?: setMode("sit"); default: break }
+            } else {
+                stepStart = nil  // pick up where it was, from where it is now
+            }
+        }
+    }
+    /// No room for the ring over its head (up under the menu bar): it opens underneath instead.
+    private(set) var menuFlipped = false
+    /// The menu window is 320×132; the ring's centre sits 100 pt down from its top, 32 pt when flipped.
+    private static let menuAbove: CGFloat = 100
+    var windowLevel: NSWindow.Level { panel.level }
+    private var lastMouseSeen = NSPoint.zero
+    private var stayInBedUntil = Date.distantPast
 
     init(home: @escaping () -> NSPoint) {
         self.home = home
@@ -380,15 +402,13 @@ final class Pet: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         guard !inMode else { return }  // busy at its desk
         if !awake, atHome, !isCarried {
             // Sitting up in bed to say something: a click gets it up properly, happily this time.
-            wakeUp()
-            let edge = NSPoint(x: bed.frame.minX + 6, y: pos.y)
-            plan = [.react("greet", 2.4), .walk(to: edge, speed: 18, gait: .walk), .fall]
-            stepStart = nil
-            return
+            return getUp()
         }
-        // Clicking the empty bed while it's out: time to come back.
+        // Clicking the empty bed while it's out: time to come back, and a couple of minutes' rest
+        // before the mouse can get it up again.
         guard awake, !isCarried else { return }
         awakeUntil = Date()
+        stayInBedUntil = Date().addingTimeInterval(120)
         if case .react? = plan.first { plan = [plan[0]] } else { plan = [] }
         stepStart = nil
     }
@@ -892,22 +912,49 @@ final class Pet: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         if pressMonitor != nil, NSEvent.pressedMouseButtons & 1 == 0 { released() }
         checkPresence(now)
         updateMood(now)
+        let m = mouse
+        if hypot(m.x - lastMouseSeen.x, m.y - lastMouseSeen.y) > 2 {
+            lastMouseSeen = m
+            mouseMoved(now)
+        }
         guard shown else { return }
         if inBed {
-            // Asleep: only a file dragged over to the bed gets it up (for a snack).
+            // Asleep: the mouse moving gets it up (above), and so does a file dragged over (for a snack).
             if fileDrag { snackFromBed() }
-            if let c = companion, c.isVisible { placeCompanion(c) }  // stats from the menu, by the bed
+            if let c = companion, c.isVisible { placeMenu(c) }  // the menu, opened from the menu bar
             return
         }
         moved = false
         scanWorld(now)
+        if menuOpen {
+            // Holding still inside its menu, eyes on whichever slice you point at.
+            if pressMonitor == nil, !fileDrag, !panel.ignoresMouseEvents { panel.ignoresMouseEvents = true }
+            lookAtCursor()
+            if let c = companion, c.isVisible { placeMenu(c) }
+            return
+        }
         trackMouse(now)
         runModes(now)
         if fileDrag || gape > 0 || catcher.isVisible { feeding() }
         if let step = plan.first { run(step, now, dt) } else { idle(now) }
         if !occluders.isEmpty || root.layer?.mask != nil { updateMask() }
         if !moved { lookAtCursor() }
-        if let c = companion, c.isVisible { placeCompanion(c) }
+        if let c = companion, c.isVisible { placeMenu(c) }
+    }
+
+    /// Moving the mouse wakes it (out of bed, or from a doze) and keeps it up while you're around.
+    private func mouseMoved(_ now: Date) {
+        guard shown, roams, !quiet, !menuOpen, ready, bedReady, now >= stayInBedUntil else { return }
+        awakeUntil = max(awakeUntil, now.addingTimeInterval(Self.awakeFor))
+        if inBed { getUp() }
+    }
+
+    /// Out of bed happily: a hello, a shuffle to the edge, and off it drops.
+    private func getUp() {
+        wakeUp()
+        let edge = NSPoint(x: bed.frame.minX + 6, y: pos.y)
+        plan = [.react("greet", 2.4), .walk(to: edge, speed: 18, gait: .walk), .fall]
+        stepStart = nil
     }
 
     /// Lethargic when usage is low, and slow while it's still half asleep.
@@ -1413,7 +1460,8 @@ final class Pet: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
 
     private func press(_ event: NSEvent) {
         let m = NSEvent.mouseLocation
-        if event.type == .leftMouseDragged, !carrying, !pressOnBed, let s = pressStart, hypot(m.x - s.x, m.y - s.y) > 5 {
+        // Once the menu is up, the same drag points at its slices instead of picking the pet up.
+        if event.type == .leftMouseDragged, !carrying, !held, !pressOnBed, let s = pressStart, hypot(m.x - s.x, m.y - s.y) > 8 {
             holdTimer?.cancel()
             carrying = true
             pickUp()
@@ -1427,8 +1475,11 @@ final class Pet: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         endPress()
         carrying = false
         held = false
-        if wasCarrying { drop() } else if !wasHeld { onBed ? bedClicked() : tapped() }
+        if wasCarrying { drop() } else if wasHeld { onPieRelease?(NSEvent.mouseLocation) } else { onBed ? bedClicked() : tapped() }
     }
+
+    /// Still holding the press that opened the menu (so pointing picks by direction).
+    var isHoldingMenu: Bool { held && pressMonitor != nil }
 
     private func endPress() {
         if let mon = pressMonitor { NSEvent.removeMonitor(mon) }
@@ -1443,7 +1494,6 @@ final class Pet: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         holdTimer = nil
         guard pressMonitor != nil, !carrying, NSEvent.pressedMouseButtons & 1 != 0 else { return }
         held = true
-        if !pressOnBed { interject("pat", 1.6) }
         onLongPress?()
     }
 
@@ -2065,18 +2115,18 @@ final class Pet: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         }
     }
 
-    // MARK: The stats pill
+    // MARK: The pie menu
 
-    /// Beside it, so what it says (and the hearts) stay in view: to its right, or to its left (or the bed's)
-    /// near the screen's edge. The card's page has 10 pt of clear padding round it.
-    private func placeCompanion(_ c: NSWindow) {
-        let area = homeArea, f = c.frame, gap: CGFloat = 8, pad: CGFloat = 10
-        var x = pos.x + Self.half + gap - pad
-        if inBed || atHome || x + f.width - pad > area.maxX {
-            x = ((inBed || atHome) ? bed.frame.minX : pos.x - Self.half) - gap + pad - f.width
-        }
-        let y = min(max(pos.y - f.height / 2, area.minY + 4), area.maxY - f.height + pad - 4)
-        c.setFrameOrigin(NSPoint(x: x.rounded(), y: y.rounded()))
+    /// Round it: the ring's centre on its body (or on the bed), the window kept on screen.
+    func placeMenu(_ c: NSWindow) {
+        let centre = inBed ? NSPoint(x: bed.frame.midX, y: bed.frame.midY) : pos
+        // Down over the Dock is fine (it often stands on it); up under the menu bar isn't.
+        let s = screen(for: body(at: centre)), f = c.frame, full = s.frame
+        let fromTop: CGFloat = menuFlipped ? 32 : Self.menuAbove
+        let x = min(max(centre.x - f.width / 2, full.minX), full.maxX - f.width)
+        let y = min(max(centre.y + fromTop - f.height, full.minY), s.visibleFrame.maxY - f.height)
+        let o = NSPoint(x: x.rounded(), y: y.rounded())
+        if f.origin != o { c.setFrameOrigin(o) }
     }
 
     // MARK: Hiding spots

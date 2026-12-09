@@ -283,12 +283,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     private var latest: String?
     private var latestLimits: String?
     private var statsTimer: Timer?
+    private var pointerTimer: Timer?
+    private var lastPointer: NSPoint?
+    private var lastDragging = false
+    private var menuGen = 0
 
     func applicationDidFinishLaunching(_ note: Notification) {
         NSApp.setActivationPolicy(.accessory)
         makePanel()
         pet = Pet(home: { [unowned self] in self.petHome })
-        pet.onLongPress = { [weak self] in self?.showStats() }
+        pet.onLongPress = { [weak self] in self?.showPie(dragging: true) }
+        pet.onPieRelease = { [weak self] m in self?.pieReleased(at: m) }
         pet.onMenuPress = { [weak self] name in
             self?.web.evaluateJavaScript("document.querySelector('[data-m=\(name)]').click()")
         }
@@ -323,10 +328,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
 
     private var opacity: CGFloat { CGFloat(prefs.object(forKey: "opacity") as? Int ?? 100) / 100 }
 
-    /// The usage pill. It stays hidden until the pet is tapped, then rides along next to it.
+    /// The pie menu. It stays hidden until the pet is held, then sits round it. Fixed size: the page
+    /// draws the ring round a centre 100 pt down from its top (32 pt when it's flipped under the pet).
     private func makePanel() {
-        // The page reports its real size once it has laid out; see fit(width:height:).
-        let size = NSSize(width: 220, height: 46)
+        let size = NSSize(width: 320, height: 132)
         panel = OverlayPanel(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless, .nonactivatingPanel],
                              backing: .buffered, defer: false)
         panel.isOpaque = false
@@ -458,21 +463,54 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
     }
 
-    /// Pops the usage pill up next to the pet for a few seconds; each tap starts the count again.
-    @objc private func showStats() {
+    @objc private func showStats() { showPie(dragging: false) }
+
+    /// Pops the pie menu up round the pet. Opened by holding the pet, it follows that same press: drag
+    /// toward a slice and let go to pick it. Let go on the pet, and it stays open to click for a while.
+    private func showPie(dragging: Bool) {
         guard pet.isShown else { return }
+        menuGen += 1
+        pet.menuOpen = true
         pet.companion = panel
+        panel.level = NSWindow.Level(rawValue: pet.windowLevel.rawValue + 1)
+        pet.placeMenu(panel)
         if !panel.isVisible {
             panel.alphaValue = 0
             panel.orderFrontRegardless()
         }
         NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = 0.15
-            panel.animator().alphaValue = opacity
+            ctx.duration = 0.12
+            panel.animator().alphaValue = 1  // a menu has to be read: never see-through, whatever the pet's opacity
         }
-        statsTimer?.invalidate()
+        holdStats(dragging, after: 6)
+        lastPointer = nil
+        let m = NSEvent.mouseLocation, f = panel.frame
+        if pageReady {
+            web.evaluateJavaScript("modeState('\(pet.petMode?.rawValue ?? "")', \(jsQuote(pet.modeStatus))); "
+                + "pie.open(\(dragging), \(pet.menuFlipped), \((m.x - f.minX).rounded()), \((f.maxY - m.y).rounded()))")
+        }
+        pointerTimer?.invalidate()
+        pointerTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60, repeats: true) { [weak self] _ in self?.trackPointer() }
+    }
+
+    /// Tells the page where the pointer is (it hears little itself: this app is never the active one).
+    private func trackPointer() {
+        guard pageReady, panel.isVisible else { return }
+        let m = NSEvent.mouseLocation, f = panel.frame
+        let p = NSPoint(x: (m.x - f.minX).rounded(), y: (f.maxY - m.y).rounded())
+        let dragging = pet.isHoldingMenu
+        guard p != lastPointer || dragging != lastDragging else { return }
+        lastPointer = p
+        lastDragging = dragging
+        web.evaluateJavaScript("pie.point(\(p.x), \(p.y), \(dragging))")
+    }
+
+    /// The press that opened the menu came up: whatever slice it was pointing at gets picked.
+    private func pieReleased(at m: NSPoint) {
+        guard pageReady, panel.isVisible else { return }
+        let f = panel.frame
         holdStats(false, after: 6)
-        if pageReady { web.evaluateJavaScript("modeState('\(pet.petMode?.rawValue ?? "")', \(jsQuote(pet.modeStatus)))") }
+        web.evaluateJavaScript("pie.release(\((m.x - f.minX).rounded()), \((f.maxY - m.y).rounded()))")
     }
 
     /// The menu stays while the pointer's on it, then fades a moment after it leaves.
@@ -490,12 +528,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     private func hideStats() {
         statsTimer?.invalidate()
         statsTimer = nil
+        pointerTimer?.invalidate()
+        pointerTimer = nil
+        pet.menuOpen = false
         guard panel.isVisible else { return }
+        let gen = menuGen
         NSAnimationContext.runAnimationGroup({ ctx in
-            ctx.duration = 0.25
+            ctx.duration = 0.2
             panel.animator().alphaValue = 0
         }, completionHandler: { [weak self] in
-            guard let self, self.statsTimer == nil else { return }  // tapped again while it faded
+            guard let self, self.menuGen == gen else { return }  // opened again while it faded
             self.panel.orderOut(nil)
             self.pet.companion = nil
         })

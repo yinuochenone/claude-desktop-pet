@@ -8,117 +8,224 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Silkscreen&display=swap" rel="stylesheet">
 <style>
+/* A pie menu in the pet's own pixels: a ring of slices over the top half of its body (under it, when
+   there's no room above), an HP-bar arc of the usage left round the rim, and two small chips. */
 :root{--ink:#2a2238;--paper:#fff;--soft:#efeaf4}
 [data-theme=bubblegum]{--acc:#ff5fb4}
 [data-theme=aqua]{--acc:#22aaff}
 [data-theme=cyber]{--acc:#8a5cff}
 *{box-sizing:border-box;margin:0;padding:0}
-html,body{background:transparent;overflow:hidden;-webkit-user-select:none;user-select:none;cursor:default}
-body{padding:8px;font:400 8px "Silkscreen",monospace;color:var(--ink)}
-/* the same pixel box as its speech bubble: 2px ink line, notched corners */
-.px{background:var(--paper);box-shadow:inset 0 0 0 2px var(--ink);
+html,body{width:320px;height:132px;background:transparent;overflow:hidden;-webkit-user-select:none;user-select:none;cursor:default}
+body{font:400 8px/1 "Silkscreen",monospace;color:var(--ink)}
+#stage{position:absolute;inset:0;transform-origin:160px 100px}
+#stage.flip{transform-origin:160px 32px}
+#stage.pop{animation:pop .16s steps(4,end)}
+@keyframes pop{from{transform:scale(.6);opacity:0}to{transform:scale(1);opacity:1}}
+canvas{position:absolute;left:0;top:0;width:320px;height:132px;image-rendering:pixelated}
+.lab{position:absolute;transform:translate(-50%,0);white-space:nowrap;text-align:center;cursor:pointer;line-height:1}
+.lab.on{color:#fff}
+.chip{position:absolute;transform:translateX(-50%);white-space:nowrap;padding:4px 5px 3px;background:var(--paper);
+  box-shadow:inset 0 0 0 2px var(--ink);
   clip-path:polygon(2px 0,calc(100% - 2px) 0,calc(100% - 2px) 2px,100% 2px,100% calc(100% - 2px),calc(100% - 2px) calc(100% - 2px),calc(100% - 2px) 100%,2px 100%,2px calc(100% - 2px),0 calc(100% - 2px),0 2px,2px 2px)}
-.card{display:inline-block;width:204px;padding:9px 9px 9px;filter:drop-shadow(0 2px 0 rgba(42,34,56,.25))}
-.top{display:flex;align-items:center;gap:9px}
-#pie{width:40px;height:40px;image-rendering:pixelated;flex:none}
-.big{font-size:17px;line-height:1;letter-spacing:-.5px}
-.big small{font-size:8px;letter-spacing:0;margin-left:3px}
-.sub{margin-top:4px;opacity:.65;line-height:1.35}
-.modes{display:flex;gap:5px;margin-top:9px}
-.mode{flex:1;padding:6px 0 5px;text-align:center;cursor:pointer;line-height:1.25}
-.mode b{display:block;font-weight:400;font-size:8px}
-.mode i{display:block;font-style:normal;font-size:6px;opacity:.6;margin-top:2px}
-.mode:hover{--paper:var(--soft)}
-.mode.on{--paper:var(--ink);color:#fff}
-.mode.on i{opacity:.85}
-.status{margin-top:7px;text-align:center;font-size:6px;opacity:.6;min-height:7px}
+.chip b{font-weight:400;color:var(--ink)}
 </style>
 </head>
 <body>
-<div class="card px" id="pill">
-  <div class="top">
-    <canvas id="pie" width="20" height="20"></canvas>
-    <div>
-      <div class="big"><span id="left">—</span><small>left</small></div>
-      <div class="sub"><span id="time"></span><br><span id="week"></span></div>
-    </div>
-  </div>
-  <div class="modes">
-    <div class="mode px" data-m="focus"><b>focus</b><i>60 + stretch</i></div>
-    <div class="mode px" data-m="play"><b>play</b><i>catch me</i></div>
-    <div class="mode px" data-m="cowork"><b>co-work</b><i>body double</i></div>
-  </div>
-  <div class="status" id="status">pick a mode</div>
+<div id="stage">
+  <canvas id="c" width="160" height="66"></canvas>
+  <div class="lab" data-m="cowork"></div>
+  <div class="lab" data-m="focus"></div>
+  <div class="lab" data-m="play"></div>
+  <div class="chip" id="chipL"></div>
+  <div class="chip" id="chipR"></div>
 </div>
 
 <script>
 const $ = (id) => document.getElementById(id);
 const post = (msg) => { try { window.webkit.messageHandlers.app.postMessage(msg); } catch (_) {} };
-const PAD = 8;
+const g = $("c").getContext("2d");
+
+// Geometry, in canvas pixels (each one 2×2 on screen, like the pet's).
+const W = 160, H = 66, CX = 80;
+const OUT = [56, 42], IN = [14, 13], BAR_IN = [58, 44], BAR_OUT = [62, 48];
+// Slices left to right across the top half. Angles are taken on the ellipse squashed to a circle.
+const SLICES = [
+  { m: "cowork", name: "co-work", from: 120, to: 180 },
+  { m: "focus",  name: "focus",   from: 60,  to: 120 },
+  { m: "play",   name: "play",    from: 0,   to: 60 },
+];
+const ICONS = {
+  focus:  [".#####.", "#..#..#", "#..#..#", "#..##.#", "#.....#", "#.....#", ".#####."],
+  cowork: [".#...#.", "###.###", ".#...#.", ".......", "###.###", "###.###", "###.###"],
+  play:   ["...#...", "..###..", "#######", ".#####.", "..###..", ".##.##.", ".#...#."],
+  stop:   [".......", ".#####.", ".#####.", ".#####.", ".#####.", ".#####.", "......."],
+};
+
+let flip = false, CY = 50, AX = 160, AY = 100;  // AX/AY: where the press that opened it is, in page pixels
+let hover = null, active = "", status = "", dragging = false, inside = false;
 let local = null, plan = null, leftPct = null;
 
-function dur(ms) {
-  if (ms <= 0) return "now";
-  const m = Math.floor(ms / 60000), h = Math.floor(m / 60), d = Math.floor(h / 24);
-  return d ? `${d}d ${h % 24}h` : h ? `${h}h ${String(m % 60).padStart(2, "0")}m` : `${m}m`;
-}
-const minute = (ms) => new Date(Math.round(ms / 60e3) * 60e3);
-const clock = (ms) => minute(ms).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }).replace(/\s/g, "").toLowerCase();
-const day = (ms) => minute(ms).toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" });
+const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+const inEllipse = (dx, dy, r) => (dx / r[0]) ** 2 + (dy / r[1]) ** 2 <= 1;
+// Up is positive on the side the ring is on (above the centre, or below it when flipped).
+const lift = (y) => (flip ? y - CY : CY - y);
+const angle = (dx, dy) => (Math.atan2(dy / OUT[1], dx / OUT[0]) * 180) / Math.PI;  // 0 right, 90 up, 180 left
 
-// A pixel pie: what's left of the session in the theme colour, drawn at 20×20 and scaled up crisp.
-function drawPie() {
-  const c = $("pie"), g = c.getContext("2d"), css = getComputedStyle(document.documentElement);
-  const acc = css.getPropertyValue("--acc").trim(), ink = css.getPropertyValue("--ink").trim(), soft = css.getPropertyValue("--soft").trim();
-  g.clearRect(0, 0, 20, 20);
+function sliceAt(px, py) {  // canvas pixel centre → slice index, or -1
+  const dx = px - CX, dy = lift(py);
+  if (dy < 0 || !inEllipse(dx, dy, OUT) || inEllipse(dx, dy, IN)) return -1;
+  const a = angle(dx, dy);
+  for (let i = 0; i < SLICES.length; i++) {
+    const s = SLICES[i];
+    // a one-pixel gap along each cut, measured square to it
+    for (const b of [s.from, s.to]) {
+      if (b === 0 || b === 180) continue;
+      const r = (b * Math.PI) / 180, ux = OUT[0] * Math.cos(r), uy = OUT[1] * Math.sin(r), n = Math.hypot(ux, uy);
+      if (Math.abs(dx * uy - dy * ux) / n < 0.75) return -1;
+    }
+    if (a >= s.from && a <= s.to) return i;
+  }
+  return -1;
+}
+
+function inBar(px, py) {
+  const dx = px - CX, dy = lift(py);
+  return dy >= 0 && inEllipse(dx, dy, BAR_OUT) && !inEllipse(dx, dy, BAR_IN);
+}
+
+function draw() {
+  const ink = css("--ink"), paper = css("--paper"), acc = css("--acc");
+  g.clearRect(0, 0, W, H);
+  const id = new Int8Array(W * H).fill(-1), bar = new Uint8Array(W * H);
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    id[y * W + x] = sliceAt(x + 0.5, y + 0.5);
+    bar[y * W + x] = inBar(x + 0.5, y + 0.5) ? 1 : 0;
+  }
+  const at = (a, x, y) => (x < 0 || y < 0 || x >= W || y >= H ? (a === id ? -1 : 0) : a[y * W + x]);
+  const down = 1;  // a drop shadow, one pixel down
   const f = leftPct == null ? 0 : leftPct / 100;
-  for (let y = 0; y < 20; y++) for (let x = 0; x < 20; x++) {
-    const dx = x + 0.5 - 10, dy = y + 0.5 - 10, r = Math.hypot(dx, dy);
-    if (r > 9.6) continue;
-    if (r > 8.2) { g.fillStyle = ink; g.fillRect(x, y, 1, 1); continue; }
-    const a = (Math.atan2(dx, -dy) / (2 * Math.PI) + 1) % 1;  // 0 at 12 o'clock, clockwise
-    g.fillStyle = a < f ? acc : soft;
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const i = id[y * W + x];
+    if (i >= 0) {
+      const edge = [[1, 0], [-1, 0], [0, 1], [0, -1]].some(([u, v]) => at(id, x + u, y + v) !== i);
+      const s = SLICES[i];
+      g.fillStyle = edge ? ink : active === s.m ? ink : hover === i ? acc : paper;
+    } else if (bar[y * W + x]) {
+      const edge = [[1, 0], [-1, 0], [0, 1], [0, -1]].some(([u, v]) => !at(bar, x + u, y + v));
+      const t = (180 - angle(x + 0.5 - CX, lift(y + 0.5))) / 180;  // 0 at the left end, 1 at the right
+      g.fillStyle = edge ? ink : t <= f ? acc : paper;
+    } else if (at(id, x, y - down) >= 0 || at(bar, x, y - down)) {
+      g.fillStyle = "rgba(42,34,56,.28)";
+    } else continue;
     g.fillRect(x, y, 1, 1);
+  }
+  SLICES.forEach((s, i) => {
+    const icon = ICONS[active === s.m ? "stop" : s.m], c = labelAt(s);
+    g.fillStyle = active === s.m ? "#fff" : ink;
+    icon.forEach((row, v) => [...row].forEach((p, u) => { if (p === "#") g.fillRect(c.x - 3 + u, c.y - 8 + v, 1, 1); }));
+    const el = document.querySelector(`.lab[data-m=${s.m}]`);
+    el.textContent = active === s.m ? "stop" : s.name;
+    el.classList.toggle("on", active === s.m);
+    el.style.left = c.x * 2 + 1 + "px";
+    el.style.top = (c.y + 1) * 2 + "px";
+  });
+}
+
+// Where a slice's icon and name sit: halfway out, along its middle.
+function labelAt(s) {
+  const r = (((s.from + s.to) / 2) * Math.PI) / 180, k = 0.66;
+  const x = Math.round(CX + OUT[0] * k * Math.cos(r));
+  const up = OUT[1] * k * Math.sin(r) - 3;
+  return { x, y: Math.round(flip ? CY + up + 8 : CY - up) };
+}
+
+function minute(ms) { return new Date(Math.round(ms / 60e3) * 60e3); }
+const clock = (ms) => minute(ms).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }).replace(/\s/g, "").toLowerCase();
+
+function chips() {
+  const s = plan && plan.session, reset = s ? s.resetsAt : local && local.blockEnd;
+  const left = s ? Math.max(0, Math.min(100, 100 - Math.round(s.used))) : null;
+  leftPct = left;
+  $("chipR").innerHTML = left == null ? "usage —" : `<b>${left}%</b> left`;
+  const w = plan && plan.weekly;
+  $("chipL").textContent = status || (reset ? "resets " + clock(reset) : w ? `week ${Math.round(w.used)}% used` : "");
+  $("chipL").style.visibility = $("chipL").textContent ? "visible" : "hidden";
+  // Under the two ends of the arc (over them, when it's flipped).
+  const y = flip ? CY * 2 - 26 : CY * 2 + 8;
+  for (const [el, x] of [[$("chipL"), CX - 60], [$("chipR"), CX + 60]]) {
+    el.style.top = y + "px";
+    el.style.left = Math.min(Math.max(x * 2, el.offsetWidth / 2 + 2), 318 - el.offsetWidth / 2) + "px";
   }
 }
 
-const LABEL = { focus: "focus on · 60 min, then stretch", play: "catch it! tap the pet", cowork: "co-working · I'm right here" };
-window.modeState = (m, status) => {
-  document.querySelectorAll(".mode").forEach((el) => {
-    const on = el.dataset.m === m;
-    el.classList.toggle("on", on);
-    el.querySelector("i").textContent = on ? "tap to stop" : { focus: "60 + stretch", play: "catch me", cowork: "body double" }[el.dataset.m];
-  });
-  $("status").textContent = status || LABEL[m] || "pick a mode";
-};
+function render() { chips(); draw(); }
 
-window.setTheme = (t) => { document.documentElement.dataset.theme = t; drawPie(); };
-document.querySelectorAll(".mode").forEach((el) => el.addEventListener("click", (e) => { e.stopPropagation(); post({ cmd: "mode", name: el.dataset.m }); }));
-document.addEventListener("mousedown", (e) => { if (e.button === 0 && !e.target.closest(".mode")) post({ cmd: "dismiss" }); });
-$("pill").addEventListener("mouseenter", () => post({ cmd: "hold" }));
-$("pill").addEventListener("mouseleave", () => post({ cmd: "release" }));
-new ResizeObserver(() => {
-  const r = $("pill").getBoundingClientRect();
-  post({ cmd: "size", w: Math.ceil(r.width) + 2 * PAD, h: Math.ceil(r.height) + 2 * PAD });
-}).observe($("pill"));
-
-function render() {
-  const s = plan && plan.session, w = plan && plan.weekly;
-  const left = s ? Math.max(0, Math.min(100, 100 - Math.round(s.used))) : null;
-  const reset = s ? s.resetsAt : local && local.blockEnd;
-  leftPct = left;
-  $("left").textContent = left == null ? "—" : Math.round(left) + "%";
-  $("time").textContent = reset ? "resets " + clock(reset) : "";
-  $("week").textContent = w ? "week " + Math.round(w.used) + "% used" : "";
-  $("pill").title = plan && plan.error ? `couldn't read plan limits: ${plan.error}` : [
-    s ? `session: ${Math.round(s.used)}% used` + (s.resetsAt ? ` · resets in ${dur(s.resetsAt - Date.now())}` : "") : "",
-    w ? `week (all models): ${Math.round(w.used)}% used` + (w.resetsAt ? ` · resets ${day(w.resetsAt)}` : "") : "",
-  ].filter(Boolean).join("\n");
-  drawPie();
+// The pointer, in page pixels. Dragging (still holding the press that opened it): the slice in that
+// direction, past a small dead zone round the pet, however far out. Otherwise: the slice under it.
+function pick(x, y, drag) {
+  if (!drag) return sliceAt(x / 2, y / 2);
+  // Measured from the press, not the ring: near a screen edge the ring is pushed sideways.
+  const dx = x - AX, dy = flip ? y - AY : AY - y;
+  if (Math.hypot(dx, dy) < 18) return -1;
+  const a = (Math.atan2(Math.max(dy, 0), dx) * 180) / Math.PI;
+  return a > 120 ? 0 : a >= 60 ? 1 : 2;
 }
 
+window.pie = {
+  open(drag, flipped, ax, ay) {
+    flip = !!flipped;
+    AX = ax ?? 160;
+    AY = ay ?? (flipped ? 32 : 100);
+    CY = flip ? 16 : 50;
+    dragging = !!drag;
+    hover = null;
+    inside = false;
+    $("stage").classList.toggle("flip", flip);
+    $("stage").classList.remove("pop");
+    void $("stage").offsetWidth;
+    $("stage").classList.add("pop");
+    render();
+  },
+  point(x, y, drag) {
+    dragging = !!drag;
+    const h = pick(x, y, dragging);
+    const now = sliceAt(x / 2, y / 2) >= 0 || inBar(x / 2, y / 2);
+    if (now !== inside) { inside = now; post({ cmd: now ? "hold" : "release" }); }
+    if ((h < 0 ? null : h) !== hover) { hover = h < 0 ? null : h; draw(); }
+  },
+  // Let go of the press that opened it: pointing at a slice picks it; let go on the pet, and it stays open.
+  release(x, y) {
+    dragging = false;
+    const h = pick(x, y, true);
+    if (h >= 0) choose(h); else { hover = null; draw(); }
+  },
+};
+
+function choose(i) {
+  hover = i;
+  draw();
+  post({ cmd: "mode", name: SLICES[i].m });
+}
+
+window.modeState = (m, s) => {
+  active = m || "";
+  status = m ? (s || "") : "";
+  render();
+};
+window.setTheme = (t) => { document.documentElement.dataset.theme = t; draw(); };
 window.update = (d) => { local = d; render(); };
 window.limits = (d) => { plan = d.error && plan && plan.session ? { ...plan, error: d.error } : d; render(); };
+
+document.querySelectorAll(".lab").forEach((el) => el.addEventListener("click", (e) => {
+  e.stopPropagation();
+  choose(SLICES.findIndex((s) => s.m === el.dataset.m));
+}));
+document.addEventListener("mousedown", (e) => {
+  if (e.button !== 0 || e.target.closest(".lab")) return;
+  const i = sliceAt(e.clientX / 2, e.clientY / 2);
+  if (i >= 0) choose(i); else post({ cmd: "dismiss" });
+});
+
 render();
 document.fonts && document.fonts.ready.then(render);
 </script>
