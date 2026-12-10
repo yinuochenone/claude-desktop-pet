@@ -9,7 +9,7 @@ A small pixel pet that lives on your Mac desktop. It runs on your Claude usage a
 
 https://github.com/user-attachments/assets/c559439e-831b-4089-9177-d3c4002fcd10
 
-New in 1.3: [watch the modes demo](https://github.com/yinuochenone/claude-desktop-pet/releases/download/v1.3/pet-modes-demo.mp4) (86 seconds, download).
+New in 1.4: [watch the trailer](https://github.com/yinuochenone/claude-desktop-pet/releases/download/v1.4/claude-usage-trailer.mp4) (56 seconds, download). Hold the pet, drag to a slice, let go.
 
 ## Install (1 minute)
 
