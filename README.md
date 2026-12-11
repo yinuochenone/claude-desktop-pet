@@ -1,22 +1,22 @@
-# Claude Usage: a tiny desktop pet for Claude
+# Claudia: a tiny desktop pet for Claude
 
-A small pixel pet that lives on your Mac desktop. It runs on your Claude usage and keeps you company while you work, with modes for focus, play and co-working.
+Claudia is a small pixel pet that lives on your Mac desktop. It runs on your Claude usage and keeps you company while you work, with modes for focus, play and co-working.
 
-> **Presentation:** [Claude Usage in 6 slides →](https://claude.ai/artifact/B3Pp7Z27KBNjXBD1XsCa2v)
+> **Presentation:** [Claudia in 7 slides →](https://claude.ai/artifact/B3Pp7Z27KBNjXBD1XsCa2v)
 
 ![The pet waking up, coming when called, playing hide and seek, eating a file and focusing beside you](docs/preview.gif)
 
 
 https://github.com/user-attachments/assets/c559439e-831b-4089-9177-d3c4002fcd10
 
-New in 1.4: [watch the trailer](https://github.com/yinuochenone/claude-desktop-pet/releases/download/v1.4/claude-usage-trailer.mp4) (56 seconds, download). Hold the pet, drag to a slice, let go.
+New in 1.4: [watch the trailer](https://github.com/yinuochenone/claudia/releases/download/v1.4.1/claudia-trailer.mp4) (1 minute, download). Hold the pet, drag to a slice, let go. (Before 1.4.1 it was called Claude Usage.)
 
 ## Install (1 minute)
 
 Paste this into Terminal:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/yinuochenone/claude-desktop-pet/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/yinuochenone/claudia/main/install.sh | bash
 ```
 
 Then look for **✦** in your menu bar. Your pet is asleep in its bed in a corner of the screen.
@@ -28,16 +28,16 @@ Then look for **✦** in your menu bar. Your pet is asleep in its bed in a corne
 
 **Download the app**
 
-1. Download `Claude-Usage.zip` from [Releases](https://github.com/yinuochenone/claude-desktop-pet/releases/latest).
-2. Unzip it and drag **Claude Usage** into Applications.
+1. Download `Claudia.zip` from [Releases](https://github.com/yinuochenone/claudia/releases/latest).
+2. Unzip it and drag **Claudia** into Applications.
 3. Open it. macOS says it can't check the app for malware, because the app isn't notarized by Apple.
 4. Go to **System Settings → Privacy & Security**, scroll down, and click **Open Anyway**.
 
 **Build from source** (needs Apple's command line tools: `xcode-select --install`)
 
 ```bash
-git clone https://github.com/yinuochenone/claude-desktop-pet.git
-cd claude-desktop-pet
+git clone https://github.com/yinuochenone/claudia.git
+cd claudia
 ./build.sh
 ```
 
@@ -77,7 +77,7 @@ cd claude-desktop-pet
 
 ## Uninstall
 
-Click **✦ → Quit**, then drag **Claude Usage** from `~/Applications` to the Trash.
+Click **✦ → Quit**, then drag **Claudia** from `~/Applications` to the Trash.
 
 ---
 

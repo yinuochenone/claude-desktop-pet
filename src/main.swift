@@ -472,7 +472,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         menuGen += 1
         pet.menuOpen = true
         pet.companion = panel
-        panel.level = NSWindow.Level(rawValue: pet.windowLevel.rawValue + 1)
+        // Above the pet, and above the Dock too: the pet often stands just over it, and the pie's labels
+        // hang below its feet. Under the Dock they'd be hidden.
+        let overDock = Int(CGWindowLevelForKey(.dockWindow)) + 2
+        panel.level = NSWindow.Level(rawValue: max(pet.windowLevel.rawValue + 1, overDock))
         pet.placeMenu(panel)
         if !panel.isVisible {
             panel.alphaValue = 0

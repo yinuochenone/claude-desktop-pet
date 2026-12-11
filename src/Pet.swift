@@ -2292,6 +2292,17 @@ extension Pet {
                 self.place(NSPoint(x: xy[0], y: (NSScreen.screens.first?.frame.height ?? 0) - xy[1]))
                 self.plan = [.wait(120), .flyHome, .settle]
                 self.stepStart = nil
+            case "hop":  // "hop:x,y" jumps its feet to that spot on an edge (top-left screen coordinates), then stays
+                let xy = arg.split(separator: ",").compactMap { Double($0) }
+                guard xy.count == 2 else { return }
+                self.leaveHome()
+                self.plan = [.jump(to: NSPoint(x: xy[0], y: (NSScreen.screens.first?.frame.height ?? 0) - xy[1])),
+                             .wait(120), .flyHome, .settle]
+                self.stepStart = nil
+            case "walkto":  // "walkto:x" walks along whatever it's standing on to that x, then stays
+                guard let x = Double(arg) else { return }
+                self.plan = [.walk(to: NSPoint(x: x, y: self.pos.y), speed: 70, gait: .walk), .wait(120), .flyHome, .settle]
+                self.stepStart = nil
             case "droptypes":  // which views in the pet's window are registered for drops
                 func walk(_ v: NSView, _ depth: Int) -> [String] {
                     ["\(String(repeating: "  ", count: depth))\(type(of: v)) \(v.registeredDraggedTypes.map(\.rawValue))"]
