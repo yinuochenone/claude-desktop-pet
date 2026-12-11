@@ -1,0 +1,80 @@
+{
+  "name": "claudia",
+  "productName": "Claudia",
+  "version": "1.4.1-beta.1",
+  "description": "Claudia: a tiny desktop pet that runs on your Claude usage (Windows beta).",
+  "author": "yinuochenone",
+  "license": "UNLICENSED",
+  "private": true,
+  "main": "app/main.js",
+  "dependencies": {
+    "koffi": "^3.5.0"
+  },
+  "devDependencies": {
+    "electron": "^45.7.0",
+    "electron-builder": "^26.18.0",
+    "resedit": "^3.1.1"
+  },
+  "scripts": {
+    "prepare-assets": "node scripts/copy-pages.js && node scripts/make-icons.js",
+    "prestart": "npm run prepare-assets",
+    "start": "electron .",
+    "demo": "npm run prepare-assets && node scripts/run.js demo",
+    "predist": "npm run prepare-assets && node scripts/fetch-koffi.js",
+    "dist": "electron-builder --win --x64 --publish never && electron-builder --win --arm64 --publish never",
+    "dist:x64": "npm run predist && electron-builder --win --x64 --publish never",
+    "dist:arm64": "npm run predist && electron-builder --win --arm64 --publish never"
+  },
+  "build": {
+    "appId": "com.yinuo.claudia",
+    "productName": "Claudia",
+    "copyright": "A fan project. Not affiliated with Anthropic.",
+    "directories": {
+      "output": "dist",
+      "buildResources": "gen/icons"
+    },
+    "files": [
+      "app/**/*",
+      "gen/pages/**/*",
+      "gen/icons/**/*",
+      "package.json",
+      "!node_modules/@koromix/**",
+      "!node_modules/koffi/vendor/**",
+      "!node_modules/koffi/doc/**",
+      "!node_modules/koffi/lib/**",
+      "!node_modules/koffi/src/koffi/CMakeLists.txt",
+      "!node_modules/koffi/src/koffi/src/**/*.{cc,hh,inc,def,S,asm}"
+    ],
+    "extraResources": [
+      {
+        "from": "gen/koffi/win32_${arch}",
+        "to": "koffi/win32_${arch}",
+        "filter": [
+          "koffi.node"
+        ]
+      }
+    ],
+    "npmRebuild": false,
+    "afterPack": "scripts/after-pack.js",
+    "win": {
+      "target": [
+        "nsis",
+        "zip"
+      ],
+      "icon": "gen/icons/icon.ico",
+      "signAndEditExecutable": false,
+      "artifactName": "Claudia-${version}-win-${arch}.${ext}"
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Claudia",
+      "runAfterFinish": true,
+      "deleteAppDataOnUninstall": false,
+      "artifactName": "Claudia-Setup-${version}-${arch}.${ext}"
+    },
+    "publish": null
+  }
+}

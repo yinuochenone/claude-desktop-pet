@@ -1,3 +1,8 @@
 .DS_Store
 # Raw screen recordings and the video editor stay local (unblurred desktop footage).
 demo/
+
+# Windows app: dependencies, files generated at build time (copied pages, icons, koffi binaries), build output.
+windows/node_modules/
+windows/gen/
+windows/dist/
